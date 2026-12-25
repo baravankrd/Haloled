@@ -1,0 +1,19 @@
+workflows:
+  apk:
+    name: Build Monster Halo APK
+    instance_type: mac_mini_m2
+    environment:
+      flutter: 3.35.7
+      java: 17
+    scripts:
+      - name: Download package and build APK
+        script: |
+          set -e
+          mkdir pkg
+          curl -fsSL https://pub.dev/api/archives/monster_halo-0.1.0.tar.gz | tar -xz -C pkg
+          cd pkg/example
+          flutter create . --platforms=android --org com.example --project-name monster_halo_example
+          flutter pub get
+          flutter build apk --release --target-platform android-arm64
+    artifacts:
+      - pkg/example/build/app/outputs/flutter-apk/app-release.apk
