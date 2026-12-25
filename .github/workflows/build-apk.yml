@@ -1,0 +1,31 @@
+name: Build Monster Halo APK
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.35.7'
+      - name: Download package
+        run: |
+          mkdir pkg
+          curl -fsSL https://pub.dev/api/archives/monster_halo-0.1.0.tar.gz | tar -xz -C pkg
+      - name: Build APK
+        working-directory: pkg/example
+        run: |
+          flutter create . --platforms=android --org com.example --project-name monster_halo_example
+          flutter pub get
+          flutter build apk --release --target-platform android-arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monster-halo-apk
+          path: pkg/example/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
