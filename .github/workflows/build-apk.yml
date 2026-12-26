@@ -1,0 +1,549 @@
+name: Build Monster Halo APK
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.35.7'
+      - name: Download package
+        run: |
+          mkdir pkg
+          curl -fsSL https://pub.dev/api/archives/monster_halo-0.1.0.tar.gz | tar -xz -C pkg
+      - name: Build APK
+        working-directory: pkg/example
+        run: |
+          flutter create . --platforms=android --org com.example --project-name monster_halo_example
+          cat > lib/main.dart <<'DART'
+          import 'dart:convert';
+          import 'package:flutter/material.dart';
+          import 'package:flutter/services.dart';
+          import 'package:monster_halo/monster_halo.dart';
+
+          void main() => runApp(MaterialApp(theme: ThemeData.dark(), home: const Home()));
+
+          const _m = HaloStyle.solid, _s = HaloStyle.strobe, _c = HaloStyle.chase,
+              _p = HaloStyle.pairFlip, _h = HaloStyle.slowPulse, _q = HaloStyle.squareWave,
+              _t = HaloStyle.comet, _a = HaloStyle.altChase;
+
+          // name: (pattern, four LED colours, cycle in ms)
+          const styles = <String, (HaloStyle, List<int>, int)>{
+            'Pure Red': (_m, [0xFF0000], 1000),
+            'Ice White': (_m, [0xFFFFFF], 1000),
+            'Rainbow Still': (_m, [0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00], 1000),
+            'Vaporwave': (_m, [0xFF00DC, 0x00FFFF, 0xB300FF, 0x0094FF], 1000),
+            'Sunset': (_m, [0xFF2A00, 0xFF6A00, 0xFFB000, 0xFF0066], 1000),
+            'Fire Spin': (_c, [0xFF0000, 0xFF4000, 0xFF8000, 0xFFC000], 600),
+            'Ocean Drift': (_c, [0x0030FF, 0x0080FF, 0x00D0FF, 0x00FFC0], 2200),
+            'RGB Race': (_c, [0xFF0000, 0x00FF00, 0x0000FF, 0xFFFFFF], 400),
+            'Toxic': (_a, [0x80FF00, 0x00FF40, 0x80FF00, 0x00FF40], 700),
+            'Candy Swirl': (_a, [0xFF0080, 0xFFFFFF, 0xFF0080, 0xFFFFFF], 900),
+            'Galaxy': (_t, [0x4000FF, 0x8000FF, 0xFF00C0, 0x0040FF], 1600),
+            'Phoenix': (_t, [0xFF0000, 0xFF6A00, 0xFFD000, 0xFF2000], 900),
+            'Ghost Comet': (_t, [0xFFFFFF], 1400),
+            'Heartbeat': (_h, [0xFF003C], 1500),
+            'Calm Breath': (_h, [0x00C0A0], 4000),
+            'Aurora': (_h, [0x00FF80, 0x00C0FF, 0x8000FF, 0x00FF80], 3500),
+            'Ember': (_h, [0xFF3000, 0xFF1000, 0xFF6000, 0xFF2000], 2800),
+            'Police': (_p, [0xFF0000, 0x0020FF, 0xFF0000, 0x0020FF], 350),
+            'Cyberpunk': (_p, [0xFFFF00, 0xFF00FF, 0xFFFF00, 0x00FFFF], 800),
+            'Christmas': (_p, [0xFF0000, 0x00FF00, 0xFF0000, 0x00FF00], 1100),
+            'Matrix Blink': (_q, [0x00FF00], 500),
+            'Gold Signal': (_q, [0xFFC000], 1200),
+            'Party': (_s, [0xFF00FF, 0x00FFFF, 0xFFFF00, 0x00FF00], 180),
+            'Lightning': (_s, [0xFFFFFF, 0x80C0FF, 0xFFFFFF, 0x80C0FF], 120),
+          };
+
+          const more = <String, (HaloStyle, List<int>, int)>{
+            'Iraq Flag': (_m, [0xFF0000, 0xFFFFFF, 0x000000, 0x00A040], 1000),
+            'Pure Green': (_m, [0x00FF00], 1000),
+            'Pure Blue': (_m, [0x0000FF], 1000),
+            'Royal Purple': (_m, [0x8000FF], 1000),
+            'Kurdistan': (_m, [0xFF0000, 0xFFFFFF, 0x00A000, 0xFFD000], 1000),
+            'Sleepy Moon': (_h, [0x202080], 6000),
+            'Sakura': (_h, [0xFF80B0, 0xFFC0D0, 0xFF4080, 0xFFFFFF], 4500),
+            'Forest': (_h, [0x008020, 0x40C000, 0x006040, 0x80FF40], 5000),
+            'Lazy River': (_c, [0x00A0FF, 0x00FFD0], 3200),
+            'Lava Flow': (_c, [0xFF0000, 0xFF5000], 3000),
+            'Unicorn': (_c, [0xFF80FF, 0x80FFFF, 0xFFFF80, 0x80FF80], 1500),
+            'Meteor Blue': (_t, [0x00C0FF, 0x0040FF], 800),
+            'Rainbow Comet': (_t, [0xFF0000, 0xFFFF00, 0x00FF00, 0x0000FF], 1800),
+            'Ice and Fire': (_p, [0x00E0FF, 0xFF3000, 0x00E0FF, 0xFF3000], 1600),
+            'Zebra': (_a, [0xFFFFFF, 0x4040FF], 1300),
+            'Sonar': (_q, [0x00FFA0], 2500),
+            'Siren Amber': (_s, [0xFF9000], 600),
+          };
+
+          // Several patterns played one after another.
+          const combos = <String, List<String>>{
+            'Storm Combo': ['Ocean Drift', 'Lightning'],
+            'Boss Fight': ['Fire Spin', 'Police', 'Phoenix'],
+            'Dream Tour': ['Aurora', 'Galaxy', 'Candy Swirl'],
+            'Everything': ['RGB Race', 'Cyberpunk', 'Ember', 'Matrix Blink'],
+          };
+
+          const all = {...styles, ...more};
+
+          String note(String n, double speed) {
+            if (combos.containsKey(n)) return 'Mix: ${combos[n]!.join(", ")}';
+            final (style, _, ms) = all[n]!;
+            if (style == _m) return 'Still, no movement';
+            final t = ms / speed;
+            if (t < 450) return '⚠ Very fast, flashing';
+            if (t < 900) return 'Fast';
+            if (t < 2000) return 'Medium';
+            return 'Slow and calm';
+          }
+
+          class Home extends StatefulWidget {
+            const Home({super.key});
+            @override
+            State<Home> createState() => _HomeState();
+          }
+
+          class _HomeState extends State<Home> with SingleTickerProviderStateMixin {
+            static const service = MethodChannel('halo/keep');
+            double bright = 100, speed = 1;
+            String? current;
+            bool stay = false;
+            String status = 'Tap a name for 8 s, or ∞ to keep it on';
+
+            HaloSegment segment(String name) {
+              final (style, rgb, ms) = all[name]!;
+              final colors = [for (var i = 0; i < 4; i++) HaloColor.fromInt(rgb[i % rgb.length])];
+              final still = style == _m;
+              final period = still ? 8000 : (ms / speed).round();
+              final base = HaloEffectBuilder()
+                  .style(style)
+                  .colors(colors)
+                  .build()
+                  .segments
+                  .first;
+              // Each part lasts about 8 s.
+              final count = still ? 1 : (8000 / period).ceil();
+              return HaloSegment(
+                type: base.type,
+                marquee: base.marquee,
+                colors: HaloLedColors.fromList(colors),
+                brightness: bright.round(),
+                periodMs: period,
+                count: count,
+              );
+            }
+
+            Future<void> send() async {
+              final name = current;
+              if (name == null) return;
+              final parts = [for (final n in combos[name] ?? [name]) segment(n)];
+              final total = parts.fold<int>(0, (sum, p) => sum + p.periodMs * p.count);
+              await service.invokeMethod('play', {
+                'name': name,
+                'keep': stay,
+                'interval': total,
+                'json': jsonEncode(HaloEffect(
+                  segments: parts,
+                  repeat: 0,
+                  keepGoingOnScreenOff: true,
+                ).toJson()),
+              });
+              if (mounted) setState(() => status = '$name ${stay ? "(staying on)" : "(once)"}');
+            }
+
+            Future<void> start(String name, bool keep) async {
+              setState(() {
+                current = name;
+                stay = keep;
+              });
+              await send();
+            }
+
+            Future<void> stop() async {
+              setState(() {
+                current = null;
+                stay = false;
+                status = 'Off';
+              });
+              await service.invokeMethod('stop');
+            }
+
+            late final spin = AnimationController(vsync: this, duration: const Duration(seconds: 6))..repeat();
+            String filter = 'All';
+
+            @override
+            void dispose() {
+              spin.dispose();
+              super.dispose();
+            }
+
+            List<Color> palette(String? n) {
+              if (n == null) return const [Color(0xFF5B5F75), Color(0xFF2C2F40)];
+              final key = combos[n]?.first ?? n;
+              // Unlit (black) LEDs are drawn as dim grey.
+              return [for (final v in all[key]!.$2) Color(v == 0 ? 0xFF26262C : 0xFF000000 | v)];
+            }
+
+            String kind(String n) {
+              if (combos.containsKey(n)) return 'Mixes';
+              final s = all[n]!.$1;
+              if (s == _m) return 'Still';
+              if (s == _h) return 'Breathing';
+              if (s == _s || s == _q || s == _p) return 'Blinking';
+              return 'Moving';
+            }
+
+            Widget ring(String? n, double size, double width) {
+              final c = palette(n);
+              final colors = c.length == 1 ? [c[0], c[0].withValues(alpha: 0.35), c[0]] : [...c, c[0]];
+              return CustomPaint(size: Size.square(size), painter: RingPainter(colors, width));
+            }
+
+            void about() => showDialog(
+                  context: context,
+                  builder: (_) => const AlertDialog(
+                    title: Text('About'),
+                    content: SelectableText(
+                        'Monster Halo by Baravan Kurdish\n\n'
+                        'Built on the monster_halo package by amarnathcjd\n'
+                        'github.com/amarnathcjd/monster_halo\n\n'
+                        'Want a feature? Message me on Instagram:\n'
+                        '@Baravan_Duski0'),
+                  ),
+                );
+
+            Widget hero(Color accent) => Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 12, 8),
+                  child: Row(children: [
+                    RotationTransition(turns: spin, child: ring(current, 104, 12)),
+                    const SizedBox(width: 20),
+                    Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        const Text('Monster Halo', style: TextStyle(fontSize: 14, color: Colors.white54)),
+                        Text(current ?? 'Lights off',
+                            style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800, height: 1.15)),
+                        Text(current == null ? 'Pick a light below' : (stay ? 'Staying on' : 'Playing once'),
+                            style: TextStyle(color: accent)),
+                      ]),
+                    ),
+                    Align(
+                        alignment: Alignment.topRight,
+                        widthFactor: 1,
+                        heightFactor: 1,
+                        child: IconButton(onPressed: about, icon: const Icon(Icons.info_outline))),
+                  ]),
+                );
+
+            Widget card(String n) {
+              final c = palette(n);
+              final on = n == current;
+              return GestureDetector(
+                onTap: () => start(n, false),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 250),
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(26),
+                    gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [c.first.withValues(alpha: on ? 0.38 : 0.16), const Color(0xFF12131C)]),
+                    border: Border.all(color: on ? c.first : Colors.white10, width: on ? 2 : 1),
+                    boxShadow: [if (on) BoxShadow(color: c.first.withValues(alpha: 0.45), blurRadius: 18)],
+                  ),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                      ring(n, 44, 7),
+                      IconButton.filledTonal(
+                        style: IconButton.styleFrom(
+                            backgroundColor: on && stay ? c.first : Colors.white10,
+                            foregroundColor: on && stay ? Colors.black : Colors.white),
+                        icon: const Icon(Icons.all_inclusive),
+                        onPressed: () => on && stay ? stop() : start(n, true),
+                      ),
+                    ]),
+                    const Spacer(),
+                    Text(n, maxLines: 1, overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                    Text(note(n, speed), maxLines: 2, overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 12, color: Colors.white60)),
+                  ]),
+                ),
+              );
+            }
+
+            Widget slider(IconData icon, double v, double min, double max, Color accent,
+                    ValueChanged<double> apply) =>
+                Row(children: [
+                  Icon(icon, size: 20, color: Colors.white70),
+                  Expanded(
+                    child: Slider(
+                      activeColor: accent,
+                      value: v,
+                      min: min,
+                      max: max,
+                      onChanged: (x) => setState(() => apply(x)),
+                      onChangeEnd: (_) => send(),
+                    ),
+                  ),
+                ]);
+
+            @override
+            Widget build(BuildContext context) {
+              final accent = current == null ? const Color(0xFF9AA0FF) : palette(current).first;
+              final names = [...all.keys, ...combos.keys]
+                  .where((n) => filter == 'All' || kind(n) == filter)
+                  .toList();
+              return Scaffold(
+                backgroundColor: const Color(0xFF090A10),
+                body: AnimatedContainer(
+                  duration: const Duration(milliseconds: 500),
+                  decoration: BoxDecoration(
+                      gradient: RadialGradient(
+                          center: const Alignment(-0.7, -0.85),
+                          radius: 1.1,
+                          colors: [accent.withValues(alpha: 0.28), const Color(0xFF090A10)])),
+                  child: SafeArea(
+                    child: Column(children: [
+                      hero(accent),
+                      SizedBox(
+                        height: 48,
+                        child: ListView(
+                            scrollDirection: Axis.horizontal,
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            children: [
+                              for (final f in ['All', 'Still', 'Breathing', 'Moving', 'Blinking', 'Mixes'])
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 8),
+                                  child: ChoiceChip(
+                                    label: Text(f),
+                                    selected: f == filter,
+                                    showCheckmark: false,
+                                    shape: const StadiumBorder(),
+                                    onSelected: (_) => setState(() => filter = f),
+                                  ),
+                                ),
+                            ]),
+                      ),
+                      Expanded(
+                        child: GridView.count(
+                          crossAxisCount: 2,
+                          padding: const EdgeInsets.all(16),
+                          mainAxisSpacing: 12,
+                          crossAxisSpacing: 12,
+                          childAspectRatio: 1.05,
+                          children: [for (final n in names) card(n)],
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.fromLTRB(20, 8, 16, 12),
+                        decoration: const BoxDecoration(
+                            color: Color(0xFF12131C),
+                            borderRadius: BorderRadius.vertical(top: Radius.circular(32))),
+                        child: Row(children: [
+                          Expanded(
+                            child: Column(mainAxisSize: MainAxisSize.min, children: [
+                              slider(Icons.wb_sunny_outlined, bright, 1, 100, accent, (x) => bright = x),
+                              slider(Icons.speed, speed, 0.25, 3, accent, (x) => speed = x),
+                            ]),
+                          ),
+                          const SizedBox(width: 8),
+                          IconButton.filled(
+                            onPressed: stop,
+                            iconSize: 34,
+                            padding: const EdgeInsets.all(18),
+                            style: IconButton.styleFrom(
+                                backgroundColor: const Color(0xFFFF3B5C), foregroundColor: Colors.white),
+                            icon: const Icon(Icons.power_settings_new),
+                          ),
+                        ]),
+                      ),
+                    ]),
+                  ),
+                ),
+              );
+            }
+          }
+
+          class RingPainter extends CustomPainter {
+            RingPainter(this.colors, this.width);
+            final List<Color> colors;
+            final double width;
+
+            @override
+            void paint(Canvas canvas, Size size) {
+              final rect = (Offset.zero & size).deflate(width / 2);
+              final paint = Paint()
+                ..style = PaintingStyle.stroke
+                ..strokeWidth = width
+                ..shader = SweepGradient(colors: colors).createShader(rect);
+              canvas.drawOval(rect, paint..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8));
+              canvas.drawOval(rect, paint..maskFilter = null);
+            }
+
+            @override
+            bool shouldRepaint(RingPainter old) => true;
+          }
+          DART
+          cat > android/app/src/main/kotlin/com/example/monster_halo_example/MainActivity.kt <<'KT'
+          package com.example.monster_halo_example
+
+          import android.content.Intent
+          import android.os.Build
+          import android.os.Bundle
+          import io.flutter.embedding.android.FlutterActivity
+          import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.MethodChannel
+
+          class MainActivity : FlutterActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
+              }
+
+              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+                  super.configureFlutterEngine(flutterEngine)
+                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "halo/keep").setMethodCallHandler { call, result ->
+                      val i = Intent(this, HaloService::class.java)
+                      if (call.method == "play") {
+                          i.putExtra("json", call.argument<String>("json"))
+                          i.putExtra("name", call.argument<String>("name"))
+                          i.putExtra("keep", call.argument<Boolean>("keep"))
+                          i.putExtra("interval", call.argument<Int>("interval"))
+                          startForegroundService(i)
+                      } else {
+                          startService(i.setAction("stop"))
+                      }
+                      result.success(null)
+                  }
+              }
+          }
+          KT
+          cat > android/app/src/main/kotlin/com/example/monster_halo_example/HaloService.kt <<'KT'
+          package com.example.monster_halo_example
+
+          import android.app.*
+          import android.content.Intent
+          import android.os.*
+
+          class HaloService : Service() {
+              private val token = Binder()
+              private val handler = Handler(Looper.getMainLooper())
+              private var lastId = -1
+              private var json = ""
+              private var keep = false
+              private var interval = 8000L
+              private var lock: PowerManager.WakeLock? = null
+
+              private val tick = object : Runnable {
+                  override fun run() {
+                      if (!keep) { stopSelf(); return }
+                      send(json)
+                      handler.postDelayed(this, interval)
+                  }
+              }
+
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  handler.removeCallbacksAndMessages(null)
+                  if (intent == null || intent.action == "stop") {
+                      keep = false
+                      off()
+                      stopSelf()
+                      return START_NOT_STICKY
+                  }
+                  json = intent.getStringExtra("json") ?: ""
+                  keep = intent.getBooleanExtra("keep", false)
+                  interval = intent.getIntExtra("interval", 8000).toLong()
+
+                  getSystemService(NotificationManager::class.java).createNotificationChannel(
+                      NotificationChannel("halo", "Halo light", NotificationManager.IMPORTANCE_LOW))
+                  val stop = PendingIntent.getService(this, 0,
+                      Intent(this, HaloService::class.java).setAction("stop"), PendingIntent.FLAG_IMMUTABLE)
+                  startForeground(1, Notification.Builder(this, "halo")
+                      .setSmallIcon(android.R.drawable.star_on)
+                      .setContentTitle("Monster Halo")
+                      .setContentText(intent.getStringExtra("name"))
+                      .addAction(Notification.Action.Builder(null, "Stop", stop).build())
+                      .build())
+
+                  if (lock == null) {
+                      lock = getSystemService(PowerManager::class.java)
+                          .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "halo:keep")
+                      lock?.acquire()
+                  }
+                  send(json)
+                  handler.postDelayed(tick, interval)
+                  return if (keep) START_REDELIVER_INTENT else START_NOT_STICKY
+              }
+
+              private fun send(effect: String) {
+                  val old = lastId
+                  lastId = tx(5) {
+                      it.writeStrongBinder(token)
+                      it.writeString("dev.amarnath.monster_halo")
+                      it.writeString(effect)
+                  }
+                  if (old > 0 && old != lastId) tx(6) { it.writeInt(old) }
+              }
+
+              // Stop calls may be refused, so also cover the ring with a short black effect.
+              private fun off() {
+                  if (lastId > 0) tx(6) { it.writeInt(lastId) }
+                  tx(8) {}
+                  lastId = -1
+                  send("""{"sceneId":0,"repeat":0,"combineName":"off","effects":[{"type":"strobe","lightName":"off","brightness":1,"periodTime":100,"count":1,"totalTime":100,"isCountPriority":true,"firstLightColor":"000000","secondLightColor":"000000","thirdLightColor":"000000","fourthLightColor":"000000"}]}""")
+              }
+
+              private fun tx(code: Int, write: (Parcel) -> Unit): Int {
+                  val data = Parcel.obtain()
+                  val reply = Parcel.obtain()
+                  return try {
+                      val binder = Class.forName("android.os.ServiceManager")
+                          .getMethod("getService", String::class.java)
+                          .invoke(null, "vivo_light_service") as IBinder
+                      data.writeInterfaceToken("vivo.app.vivolight.IVivoLightManager")
+                      write(data)
+                      binder.transact(code, data, reply, 0)
+                      reply.readException()
+                      if (reply.dataAvail() > 0) reply.readInt() else 0
+                  } catch (_: Throwable) {
+                      -1
+                  } finally {
+                      data.recycle()
+                      reply.recycle()
+                  }
+              }
+
+              override fun onDestroy() {
+                  handler.removeCallbacksAndMessages(null)
+                  lock?.release()
+                  lock = null
+                  super.onDestroy()
+              }
+          }
+          KT
+          python3 - <<'PY'
+          import re
+          p='android/app/src/main/AndroidManifest.xml'
+          s=open(p).read()
+          s=re.sub(r'android:label="[^"]*"','android:label="Monster Halo"',s)
+          perms=''.join(f'<uses-permission android:name="android.permission.{n}"/>\n' for n in ['FOREGROUND_SERVICE','FOREGROUND_SERVICE_SPECIAL_USE','WAKE_LOCK','POST_NOTIFICATIONS'])
+          s=s.replace('<application',perms+'<application',1)
+          s=s.replace('</application>','<service android:name=".HaloService" android:process=":halo" android:stopWithTask="false" android:exported="false" android:foregroundServiceType="specialUse"><property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="light effect"/></service>\n</application>')
+          open(p,'w').write(s)
+          PY
+          flutter pub get
+          flutter build apk --release --target-platform android-arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monster-halo-apk
+          path: pkg/example/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
