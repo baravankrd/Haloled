@@ -852,7 +852,7 @@ jobs:
               }
           }
           KT
-          sed -i "s|__REPO__|${{ github.repository }}|; s|__VERSION__|$APP_VERSION|" android/app/src/main/kotlin/com/example/monster_halo_example/UpdateJob.kt
+          sed -i "s|__REPO__|$GITHUB_REPOSITORY|; s|__VERSION__|$APP_VERSION|" android/app/src/main/kotlin/com/example/monster_halo_example/UpdateJob.kt
           python3 - <<'PY'
           import re
           p='android/app/src/main/AndroidManifest.xml'
