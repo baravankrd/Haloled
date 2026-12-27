@@ -7,7 +7,7 @@ jobs:
   apk:
     runs-on: ubuntu-latest
     env:
-      APP_VERSION: '1.2'
+      APP_VERSION: '1.3'
     steps:
       - uses: actions/setup-java@v4
         with:
@@ -197,7 +197,7 @@ jobs:
               final (style, rgb, ms) = all[name]!;
               final colors = [for (var i = 0; i < 4; i++) HaloColor.fromInt(rgb[i % rgb.length])];
               final still = style == _m;
-              final period = still ? (stay && !combos.containsKey(current) ? 600000 : 8000) : (ms / speed).round();
+              final period = still ? (stay && !combos.containsKey(current) ? 60000 : 8000) : (ms / speed).round();
               final base = HaloEffectBuilder()
                   .style(style)
                   .colors(colors)
@@ -205,7 +205,7 @@ jobs:
                   .segments
                   .first;
               // Each part lasts about 8 s.
-              final count = still ? 1 : ((stay && !combos.containsKey(current) ? 600000 : 8000) / period).ceil();
+              final count = still ? 1 : ((stay && !combos.containsKey(current) ? 60000 : 8000) / period).ceil();
               return HaloSegment(
                 type: base.type,
                 marquee: base.marquee,
@@ -224,11 +224,11 @@ jobs:
               await service.invokeMethod('play', {
                 'name': name,
                 'keep': stay,
-                'interval': stay ? 600000 : total,
+                'interval': total,
                 'sleep': stay ? sleep : 0,
                 'json': jsonEncode(HaloEffect(
                   segments: parts,
-                  repeat: stay ? -1 : 0,
+                  repeat: 0,
                   keepGoingOnScreenOff: true,
                 ).toJson()),
               });
@@ -362,6 +362,11 @@ jobs:
                           'github.com/amarnathcjd/monster_halo\n\n'
                           'Want a feature? Message me on Instagram:\n'
                           '@Baravan_Duski0'),
+                          TextButton.icon(
+                            onPressed: () => service.invokeMethod('check'),
+                            icon: const Icon(Icons.system_update),
+                            label: const Text('Check for updates'),
+                          ),
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
                         title: const Text('Update notifications'),
@@ -594,6 +599,11 @@ jobs:
                   super.configureFlutterEngine(flutterEngine)
                   MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "halo/keep").setMethodCallHandler { call, result ->
                       val prefs = getSharedPreferences("ui", MODE_PRIVATE)
+                      if (call.method == "check") {
+                          UpdateJob.checkNow(this)
+                          result.success(null)
+                          return@setMethodCallHandler
+                      }
                       if (call.method == "getNotify") {
                           result.success(prefs.getBoolean("notify", false))
                           return@setMethodCallHandler
@@ -805,18 +815,29 @@ jobs:
                   fun onOpen(activity: Activity) {
                       schedule(activity, activity.getSharedPreferences("ui", Context.MODE_PRIVATE).getBoolean("notify", false))
                       thread { check(activity, activity) }
-                  }
+                      }
+                      
+                      fun checkNow(activity: Activity) {
+                          thread { check(activity, activity, true) }
+                      }
+                      
+                      private fun say(activity: Activity, text: String) {
+                          activity.runOnUiThread { android.widget.Toast.makeText(activity, text, android.widget.Toast.LENGTH_LONG).show() }
+                      }
                   
                   private fun number(v: String): Long {
                       val n = Regex("[0-9]+").findAll(v).map { it.value.toLong() }.toList()
                       return (0..2).fold(0L) { total, i -> total * 1000 + n.getOrElse(i) { 0L } }
                   }
           
-                  private fun check(context: Context, activity: Activity? = null) {
+                  private fun check(context: Context, activity: Activity? = null, manual: Boolean = false) {
                       try {
                           val latest = JSONObject(URL("https://api.github.com/repos/__REPO__/releases/latest").readText())
                           val tag = latest.getString("tag_name")
-                          if (number(tag) <= number("__VERSION__")) return
+                          if (number(tag) <= number("__VERSION__")) {
+                              if (manual && activity != null) say(activity, "You have the latest version (__VERSION__)")
+                              return
+                          }
                           if (activity != null) {
                               activity.runOnUiThread {
                                   if (!activity.isFinishing) {
@@ -846,13 +867,13 @@ jobs:
                               .addAction(Notification.Action.Builder(null, "Update", open).build())
                               .build())
                       } catch (_: Exception) {
-                          // Offline or no release yet.
+                          if (manual && activity != null) say(activity, "Couldn't check. Try again later.")
                       }
                   }
               }
           }
           KT
-          sed -i "s|__REPO__|$GITHUB_REPOSITORY|; s|__VERSION__|$APP_VERSION|" android/app/src/main/kotlin/com/example/monster_halo_example/UpdateJob.kt
+          sed -i "s|__REPO__|$GITHUB_REPOSITORY|; s|__VERSION__|$APP_VERSION|g" android/app/src/main/kotlin/com/example/monster_halo_example/UpdateJob.kt
           python3 - <<'PY'
           import re
           p='android/app/src/main/AndroidManifest.xml'
@@ -870,7 +891,7 @@ jobs:
           mkdir -p android/app/src/main/res/mipmap-xxxhdpi
           echo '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' | base64 -d > android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.webp
           flutter pub get
-          flutter build apk --release --target-platform android-arm64
+          flutter build apk --release --target-platform android-arm64 --build-name="$APP_VERSION" --build-number="$GITHUB_RUN_NUMBER"
       - name: Sign with the permanent key
         env:
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
