@@ -6,18 +6,22 @@ Made by **Baravan Kurdish**. For feature requests, message me on Instagram: [@Ba
 
 ## Features
 
-- 41 light styles and 4 combos, including Iraq Flag and Kurdistan
-- A speed note on each style, so fast flashing ones don’t surprise you
+- 100 light styles and 4 combos, including Iraq Flag and Kurdistan
+- Tabs by movement: Still, Breathing, Chase, Comet, Alternate, Pair flip, Blink, Strobe and Mixes
+- Style Lab to make and save your own styles
+- Favourites
 - ∞ button to keep a style on
-- Brightness and speed sliders
-- Stop button in the app and in the notification
+- Brightness and speed controls
+- Sleep timer (15, 30 or 60 minutes)
+- Quick Settings tile
+- Update check when you open the app, with optional background notifications
 
 ## Supported phones
 
 | Phone | Status |
 | --- | --- |
 | iQOO 15 | Works |
-| iQOO 13 | Should work (not tested with this app) |
+| iQOO 13 | Works |
 
 ## Install
 
@@ -28,14 +32,14 @@ Made by **Baravan Kurdish**. For feature requests, message me on Instagram: [@Ba
 
 ## Use
 
-Tap a style to play it once, or tap **∞** to keep it on. Tap **Stop** to turn it off; the light may take a few seconds to go out.
+Tap a style to play it once, or tap **∞** to keep it on. Tap the power button to turn it off.
 
 ## Known limits
 
-- If you swipe the app from recents, the light may stop for a few seconds before it restarts. Lock the app in recents to avoid this.
+- If you swipe the app from recents, the light may pause for a few seconds. Lock the app in recents to help avoid this.
 - A system update could break light control.
 
-**Warning:** styles marked ⚠ flash very fast. Avoid them around anyone sensitive to flashing light.
+**Warning:** some styles flash very fast. Avoid them around anyone sensitive to flashing light.
 
 ## Credits
 
