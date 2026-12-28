@@ -7,7 +7,7 @@ jobs:
   apk:
     runs-on: ubuntu-latest
     env:
-      APP_VERSION: '1.5'
+      APP_VERSION: '1.6'
     steps:
       - uses: actions/setup-java@v4
         with:
@@ -527,8 +527,8 @@ jobs:
                       onTap: () => service.invokeMethod('access'),
                     ),
                   ),
-                  for (final e in rules.entries)
-                    Card(
+                  for (final e in rules.entries.where((e) => e.key != '@assistant'))
+                  Card(
                       child: ListTile(
                         leading: CircleAvatar(backgroundColor: Color(e.value['color'])),
                         title: Text(e.value['label']),
@@ -543,6 +543,34 @@ jobs:
                   if (report.isNotEmpty) Card(child: Padding(padding: const EdgeInsets.all(16), child: SelectableText(report))),
                   FilledButton.icon(onPressed: addApp, icon: const Icon(Icons.add), label: const Text('Add app')),
                 ]);
+            
+            Widget assistantPage() {
+              final rule = rules['@assistant'];
+              return ListView(padding: const EdgeInsets.all(16), children: [
+                const Text('Assistant', style: TextStyle(fontSize: 30, fontWeight: FontWeight.w800)),
+                const Text('Lights the ring for 6 seconds when your assistant opens', style: TextStyle(color: Colors.white60)),
+                const SizedBox(height: 16),
+                Card(
+                  child: ListTile(
+                    leading: const Icon(Icons.accessibility_new),
+                    title: const Text('Accessibility access'),
+                    subtitle: const Text('Required. Only used to see when the assistant opens.'),
+                    onTap: () => service.invokeMethod('accessibility'),
+                  ),
+                ),
+                Card(
+                  child: ListTile(
+                    leading: CircleAvatar(backgroundColor: Color(rule?['color'] ?? 0xFF333644)),
+                    title: Text(rule?['title'] ?? 'No style chosen'),
+                    subtitle: const Text('Tap to choose a colour or style'),
+                    onTap: () => edit('@assistant', 'Assistant'),
+                    trailing: rule == null
+                        ? null
+                        : IconButton(icon: const Icon(Icons.delete_outline), onPressed: () => putRule('@assistant', null)),
+                  ),
+                ),
+              ]);
+            }
             
             Widget settingsPage(Color accent) => ListView(padding: const EdgeInsets.all(16), children: [
                   const Text('Settings', style: TextStyle(fontSize: 30, fontWeight: FontWeight.w800)),
@@ -710,6 +738,7 @@ jobs:
                   destinations: const [
                     NavigationDestination(icon: Icon(Icons.light_mode_outlined), label: 'Lights'),
                     NavigationDestination(icon: Icon(Icons.notifications_outlined), label: 'Alerts'),
+                    NavigationDestination(icon: Icon(Icons.assistant_outlined), label: 'Assistant'),
                     NavigationDestination(icon: Icon(Icons.settings_outlined), label: 'Settings'),
                   ],
                 ),
@@ -721,7 +750,7 @@ jobs:
                           radius: 1.1,
                           colors: [accent.withValues(alpha: 0.28), const Color(0xFF090A10)])),
                   child: SafeArea(
-                    child: tab == 1 ? alertsPage() : tab == 2 ? settingsPage(accent) : Column(children: [
+                    child: tab == 1 ? alertsPage() : tab == 2 ? assistantPage() : tab == 3 ? settingsPage(accent) : Column(children: [
                     hero(accent),
                       SizedBox(
                         height: 48,
@@ -830,6 +859,11 @@ jobs:
                           manager.createNotificationChannel(android.app.NotificationChannel("test", "Test alerts", android.app.NotificationManager.IMPORTANCE_DEFAULT))
                           manager.notify(99, android.app.Notification.Builder(this, "test")
                               .setSmallIcon(android.R.drawable.star_on).setContentTitle("Monster Halo test").setTimeoutAfter(8000).build())
+                          result.success(null)
+                          return@setMethodCallHandler
+                      }
+                      if (call.method == "accessibility") {
+                          startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
                           result.success(null)
                           return@setMethodCallHandler
                       }
@@ -1190,7 +1224,7 @@ jobs:
                   if (!test && (sbn.packageName == packageName || sbn.isOngoing || flags and Notification.FLAG_GROUP_SUMMARY != 0)) return
                   val file = File(filesDir, "rules.json")
                   val rules = org.json.JSONObject(if (file.exists()) file.readText() else "{}")
-                  val rule = if (test) rules.keys().asSequence().firstOrNull()?.let { rules.getJSONObject(it) }
+                  val rule = if (test) rules.keys().asSequence().firstOrNull { it != "@assistant" }?.let { rules.getJSONObject(it) }
                       else rules.optJSONObject(sbn.packageName) ?: rules.optJSONObject("*")
                   if (rule == null) {
                       log("Got ${sbn.packageName}, but it has no saved rule")
@@ -1237,6 +1271,50 @@ jobs:
               }
           }
           KT
+          cat > android/app/src/main/kotlin/com/example/monster_halo_example/AssistantService.kt <<'KT'
+          package com.example.monster_halo_example
+          
+          import android.accessibilityservice.AccessibilityService
+          import android.content.Intent
+          import android.provider.Settings
+          import android.view.accessibility.AccessibilityEvent
+          import java.io.File
+          
+          class AssistantService : AccessibilityService() {
+              private var inside = false
+          
+              override fun onAccessibilityEvent(event: AccessibilityEvent) {
+                  val app = event.packageName?.toString() ?: return
+                  // System panels and keyboards don't mean the assistant closed.
+                  if (app == "com.android.systemui" || app.contains("inputmethod")) return
+                  // Android may refuse to tell apps the default assistant, so fall back to Google.
+                  val chosen = try {
+                      (Settings.Secure.getString(contentResolver, "assistant")
+                          ?: Settings.Secure.getString(contentResolver, "voice_interaction_service"))?.substringBefore('/')
+                  } catch (_: Exception) {
+                      null
+                  } ?: "com.google.android.googlequicksearchbox"
+                  val open = app == chosen || app == "com.google.android.apps.bard"
+                  val opened = open && !inside
+                  inside = open
+                  if (!opened) return
+                  val file = File(filesDir, "rules.json")
+                  if (!file.exists()) return
+                  val rule = org.json.JSONObject(file.readText()).optJSONObject("@assistant") ?: return
+                  if (HaloService.running) return
+                  try {
+                      startForegroundService(Intent(this, HaloService::class.java)
+                          .putExtra("json", rule.getString("json")).putExtra("name", "Assistant light")
+                          .putExtra("interval", 6000).putExtra("alert", true))
+                  } catch (_: Exception) {
+                  }
+              }
+          
+              override fun onInterrupt() {}
+          }
+          KT
+          mkdir -p android/app/src/main/res/xml
+          echo '<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android" android:accessibilityEventTypes="typeWindowStateChanged" android:accessibilityFeedbackType="feedbackGeneric" android:canRetrieveWindowContent="false"/>' > android/app/src/main/res/xml/assistant.xml
           python3 - <<'PY'
           import re
           p='android/app/src/main/AndroidManifest.xml'
@@ -1250,6 +1328,7 @@ jobs:
           s=s.replace('</application>','<service android:name=".UpdateJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE"/></application>')
           s=s.replace('</application>','<service android:name=".AlertListener" android:process=":halo"  android:exported="true" android:label="Monster Halo" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"><intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter></service></application>')
           s=s.replace('<application','<queries><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent></queries>\n<application',1)
+          s=s.replace('</application>','<service android:name=".AssistantService" android:process=":halo" android:exported="true" android:label="Monster Halo assistant light" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"><intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter><meta-data android:name="android.accessibilityservice" android:resource="@xml/assistant"/></service></application>')
           open(p,'w').write(s)
           PY
           rm android/app/src/main/res/mipmap-*/ic_launcher.png
