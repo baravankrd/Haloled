@@ -197,7 +197,7 @@ jobs:
               final (style, rgb, ms) = all[name]!;
               final colors = [for (var i = 0; i < 4; i++) HaloColor.fromInt(rgb[i % rgb.length])];
               final still = style == _m;
-              final period = still ? (stay && !combos.containsKey(current) ? 60000 : 8000) : (ms / speed).round();
+              final period = still ? (length ?? (stay && !combos.containsKey(current) ? 60000 : 8000)) : (ms / speed).round();
               final base = HaloEffectBuilder()
                   .style(style)
                   .colors(colors)
@@ -205,7 +205,7 @@ jobs:
                   .segments
                   .first;
               // Each part lasts about 8 s.
-              final count = still ? 1 : ((stay && !combos.containsKey(current) ? 60000 : 8000) / period).ceil();
+              final count = still ? 1 : ((length ?? (stay && !combos.containsKey(current) ? 60000 : 8000)) / period).ceil();
               return HaloSegment(
                 type: base.type,
                 marquee: base.marquee,
@@ -261,7 +261,9 @@ jobs:
             @override
             void initState() {
               super.initState();
-              service.invokeMethod<String>('getAlert').then((n) => setState(() => alert = n));
+              loadRules();
+              service.invokeMethod<bool>('getNotify').then((v) => setState(() => notify = v ?? false));
+
               service.invokeMethod<String>('load').then((s) {
                 if (s == null) return;
                 final m = jsonDecode(s);
@@ -275,25 +277,8 @@ jobs:
               });
             }
             
-            String? alert;
             
-            Future<void> setAlert(String n) async {
-              final off = alert == n;
-              final wasStaying = stay;
-              stay = false;
-              final parts = [for (final x in combos[n] ?? [n]) segment(x)];
-              stay = wasStaying;
-              setState(() => alert = off ? null : n);
-              await service.invokeMethod('setAlert', {
-                'name': alert,
-                'json': off ? null : jsonEncode(HaloEffect(segments: parts, repeat: 0, keepGoingOnScreenOff: true).toJson()),
-              });
-              if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text(off ? 'Notification light off' : '$n will play on notifications')));
-              }
-            }
-            
+
             void save() => service.invokeMethod('save', jsonEncode({'favs': favs.toList(), 'mine': mine}));
             
             void lab() {
@@ -367,42 +352,242 @@ jobs:
               return CustomPaint(size: Size.square(size), painter: RingPainter(colors, width));
             }
 
-            Future<void> about() async {
-              var notify = await service.invokeMethod<bool>('getNotify') ?? false;
+            int tab = 0;
+            int? length;
+            Map<String, dynamic> rules = {};
+            
+            Future<void> loadRules() async {
+              final s = await service.invokeMethod<String>('getRules');
+              if (s != null && mounted) setState(() => rules = jsonDecode(s));
+            }
+            
+            void putRule(String pkg, Map<String, dynamic>? rule) {
+              setState(() => rule == null ? rules.remove(pkg) : rules[pkg] = rule);
+              service.invokeMethod('setRules', jsonEncode(rules));
+            }
+            
+            // A 6 second effect for one notification.
+            String effect(String name) {
+              final names = combos[name] ?? [name];
+              length = 6000 ~/ names.length;
+              final parts = [for (final n in names) segment(n)];
+              length = null;
+              return jsonEncode(HaloEffect(segments: parts, repeat: 0, keepGoingOnScreenOff: true).toJson());
+            }
+            
+            Future<void> addApp() async {
+              final list = await service.invokeListMethod<List<Object?>>('apps') ?? [];
               if (!mounted) return;
-              showDialog(
+              var query = '';
+              final pick = await showModalBottomSheet<List<String>>(
                 context: context,
-                builder: (_) => StatefulBuilder(
-                  builder: (_, set) => AlertDialog(
-                    title: const Text('About'),
-                    content: Column(mainAxisSize: MainAxisSize.min, children: [
-                      const SelectableText(
-                          'Monster Halo by Baravan Kurdish\n\n'
+                isScrollControlled: true,
+                useSafeArea: true,
+                builder: (ctx) => StatefulBuilder(builder: (ctx, set) {
+                  final found = [
+                    ['Every other app', '*'],
+                    for (final a in list) [a[0] as String, a[1] as String],
+                  ].where((a) => a[0].toLowerCase().contains(query)).toList();
+                  return Column(children: [
+                    Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: TextField(
+                        decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Search apps'),
+                        onChanged: (v) => set(() => query = v.toLowerCase()),
+                      ),
+                    ),
+                    Expanded(
+                      child: ListView.builder(
+                        itemCount: found.length,
+                        itemBuilder: (_, i) => ListTile(title: Text(found[i][0]), onTap: () => Navigator.pop(ctx, found[i])),
+                      ),
+                    ),
+                  ]);
+                }),
+              );
+              if (pick != null) edit(pick[1], pick[0]);
+            }
+            
+            void edit(String pkg, String label) {
+              var useStyle = false;
+              var hue = 120.0;
+              var white = false;
+              var code = 'm';
+              String? style;
+              var query = '';
+              Color colour() => white ? Colors.white : HSVColor.fromAHSV(1, hue, 1, 1).toColor();
+              showModalBottomSheet(
+                context: context,
+                isScrollControlled: true,
+                useSafeArea: true,
+                builder: (ctx) => StatefulBuilder(builder: (ctx, set) {
+                  final names = [...all.keys, ...combos.keys].where((n) => n.toLowerCase().contains(query)).toList();
+                  return Padding(
+                    padding: EdgeInsets.fromLTRB(20, 20, 20, 16 + MediaQuery.of(ctx).viewInsets.bottom),
+                    child: Column(children: [
+                      Text(label, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
+                      const SizedBox(height: 12),
+                      SegmentedButton<bool>(
+                        segments: const [
+                          ButtonSegment(value: false, label: Text('My colour')),
+                          ButtonSegment(value: true, label: Text('Built-in style')),
+                        ],
+                        selected: {useStyle},
+                        onSelectionChanged: (v) => set(() => useStyle = v.first),
+                      ),
+                      const SizedBox(height: 16),
+                      Expanded(
+                        child: useStyle
+                            ? Column(children: [
+                                TextField(
+                                  decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Search styles'),
+                                  onChanged: (v) => set(() => query = v.toLowerCase()),
+                                ),
+                                Expanded(
+                                  child: ListView.builder(
+                                    itemCount: names.length,
+                                    itemBuilder: (_, i) => ListTile(
+                                      leading: ring(names[i], 32, 5),
+                                      title: Text(names[i]),
+                                      selected: style == names[i],
+                                      trailing: style == names[i] ? const Icon(Icons.check) : null,
+                                      onTap: () => set(() => style = names[i]),
+                                    ),
+                                  ),
+                                ),
+                              ])
+                            : ListView(children: [
+                                Center(child: CircleAvatar(radius: 48, backgroundColor: colour())),
+                                Slider(
+                                  value: hue,
+                                  max: 360,
+                                  activeColor: colour(),
+                                  onChanged: (v) => set(() {
+                                    hue = v;
+                                    white = false;
+                                  }),
+                                ),
+                                Center(child: TextButton(onPressed: () => set(() => white = true), child: const Text('Use white'))),
+                                Wrap(spacing: 8, alignment: WrapAlignment.center, children: [
+                                  for (final k in ['m', 'h', 'q', 'c'])
+                                    ChoiceChip(label: Text(kinds[codes[k]]!), selected: code == k, onSelected: (_) => set(() => code = k)),
+                                ]),
+                              ]),
+                      ),
+                      FilledButton(
+                        style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+                        onPressed: useStyle && style == null
+                            ? null
+                            : () {
+                                final rgb = colour().toARGB32() & 0xFFFFFF;
+                                var name = style ?? '';
+                                var shown = palette(style).first.toARGB32();
+                                if (!useStyle) {
+                                  name = '_rule';
+                                  all[name] = (codes[code]!, [rgb], 1500);
+                                  shown = colour().toARGB32();
+                                }
+                                putRule(pkg, {
+                                  'label': label,
+                                  'title': useStyle ? name : 'Custom colour · ${kinds[codes[code]]}',
+                                  'color': shown,
+                                  'json': effect(name),
+                                });
+                                all.remove('_rule');
+                                Navigator.pop(ctx);
+                              },
+                        child: const Text('Save'),
+                      ),
+                    ]),
+                  );
+                }),
+              );
+            }
+            
+            Widget alertsPage() => ListView(padding: const EdgeInsets.all(16), children: [
+                  const Text('Alerts', style: TextStyle(fontSize: 30, fontWeight: FontWeight.w800)),
+                  const Text('Each notification lights the ring for 6 seconds', style: TextStyle(color: Colors.white60)),
+                  const SizedBox(height: 16),
+                  Card(
+                    child: ListTile(
+                      leading: const Icon(Icons.verified_user_outlined),
+                      title: const Text('Notification access'),
+                      subtitle: const Text('Required. Tap to allow.'),
+                      onTap: () => service.invokeMethod('access'),
+                    ),
+                  ),
+                  for (final e in rules.entries)
+                    Card(
+                      child: ListTile(
+                        leading: CircleAvatar(backgroundColor: Color(e.value['color'])),
+                        title: Text(e.value['label']),
+                        subtitle: Text(e.value['title']),
+                        onTap: () => edit(e.key, e.value['label']),
+                        trailing: IconButton(icon: const Icon(Icons.delete_outline), onPressed: () => putRule(e.key, null)),
+                      ),
+                    ),
+                  const SizedBox(height: 12),
+                  FilledButton.icon(onPressed: addApp, icon: const Icon(Icons.add), label: const Text('Add app')),
+                ]);
+            
+            Widget settingsPage(Color accent) => ListView(padding: const EdgeInsets.all(16), children: [
+                  const Text('Settings', style: TextStyle(fontSize: 30, fontWeight: FontWeight.w800)),
+                  const SizedBox(height: 16),
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        const Text('Brightness'),
+                        slider(Icons.wb_sunny_outlined, bright, 1, 100, accent, (x) => bright = x),
+                        const Text('Speed'),
+                        slider(Icons.speed, speed, 0.25, 3, accent, (x) => speed = x),
+                        const Text('Sleep timer'),
+                        Wrap(spacing: 8, children: [
+                          for (final v in [0, 15, 30, 60])
+                            ChoiceChip(
+                              label: Text(v == 0 ? 'Off' : '$v min'),
+                              selected: sleep == v,
+                              onSelected: (_) {
+                                setState(() => sleep = v);
+                                if (stay) send();
+                              },
+                            ),
+                        ]),
+                      ]),
+                    ),
+                  ),
+                  Card(
+                    child: Column(children: [
+                      SwitchListTile(
+                        title: const Text('Update notifications'),
+                        subtitle: const Text('Background check every 12 h'),
+                        value: notify,
+                        onChanged: (v) {
+                          setState(() => notify = v);
+                          service.invokeMethod('setNotify', v);
+                        },
+                      ),
+                      ListTile(
+                        leading: const Icon(Icons.system_update),
+                        title: const Text('Check for updates'),
+                        onTap: () => service.invokeMethod('check'),
+                      ),
+                    ]),
+                  ),
+                  const Card(
+                    child: Padding(
+                      padding: EdgeInsets.all(16),
+                      child: SelectableText('Monster Halo by Baravan Kurdish\n\n'
                           'Built on the monster_halo package by amarnathcjd\n'
                           'github.com/amarnathcjd/monster_halo\n\n'
                           'Want a feature? Message me on Instagram:\n'
                           '@Baravan_Duski0'),
-                          TextButton.icon(
-                            onPressed: () => service.invokeMethod('check'),
-                            icon: const Icon(Icons.system_update),
-                            label: const Text('Check for updates'),
-                          ),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('Update notifications'),
-                        subtitle: const Text('Check in the background every 12 h'),
-                        value: notify,
-                        onChanged: (v) {
-                          set(() => notify = v);
-                          service.invokeMethod('setNotify', v);
-                        },
-                      ),
-                    ]),
+                    ),
                   ),
-                ),
-              );
-            }
+                ]);
             
+            bool notify = false;
+
             Widget hero(Color accent) => Padding(
                   padding: const EdgeInsets.fromLTRB(20, 8, 12, 8),
                   child: Row(children: [
@@ -413,7 +598,7 @@ jobs:
                         const Text('Monster Halo', style: TextStyle(fontSize: 14, color: Colors.white54)),
                         Text(current ?? 'Lights off',
                             style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800, height: 1.15)),
-                        Text(current == null ? 'Tap to play, hold for notifications' : (stay ? 'Staying on' : 'Playing once'),
+                        Text(current == null ? 'Pick a light below' : (stay ? 'Staying on' : 'Playing once'),
                             style: TextStyle(color: accent)),
                       ]),
                     ),
@@ -421,29 +606,16 @@ jobs:
                         alignment: Alignment.topRight,
                         widthFactor: 1,
                         heightFactor: 1,
-                        child: Column(children: [
-                          IconButton(onPressed: about, icon: const Icon(Icons.info_outline)),
-                          IconButton(onPressed: lab, icon: const Icon(Icons.palette_outlined)),
-                          PopupMenuButton<int>(
-                            icon: Icon(sleep == 0 ? Icons.bedtime_outlined : Icons.bedtime),
-                            onSelected: (v) {
-                              setState(() => sleep = v);
-                              if (stay) send();
-                            },
-                            itemBuilder: (_) => [
-                              for (final v in [0, 15, 30, 60]) PopupMenuItem(value: v, child: Text(v == 0 ? 'No sleep timer' : 'Off after $v min')),
-                            ],
-                          ),
-                        ])),
-                  ]),
-                );
+                        child: IconButton.filledTonal(onPressed: lab, icon: const Icon(Icons.palette_outlined))),
+                                ]),
+                              );
 
-            Widget card(String n) {
+                        Widget card(String n) {
               final c = palette(n);
               final on = n == current;
               return GestureDetector(
                 onTap: () => start(n, false),
-                onLongPress: () => setAlert(n),
+                
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 250),
                   padding: const EdgeInsets.all(14),
@@ -476,7 +648,7 @@ jobs:
                       ),
                     ]),
                     const Spacer(),
-                    Text(alert == n ? '🔔 $n' : n, maxLines: 1, overflow: TextOverflow.ellipsis,
+                    Text(n, maxLines: 1, overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
                     Text(note(n, speed), maxLines: 2, overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontSize: 12, color: Colors.white60)),
@@ -510,6 +682,23 @@ jobs:
                   .toList();
               return Scaffold(
                 backgroundColor: const Color(0xFF090A10),
+                floatingActionButton: tab == 0 && current != null
+                    ? FloatingActionButton.large(
+                        backgroundColor: const Color(0xFFFF3B5C),
+                        foregroundColor: Colors.white,
+                        onPressed: stop,
+                        child: const Icon(Icons.power_settings_new))
+                    : null,
+                bottomNavigationBar: NavigationBar(
+                  backgroundColor: const Color(0xFF12131C),
+                  selectedIndex: tab,
+                  onDestinationSelected: (i) => setState(() => tab = i),
+                  destinations: const [
+                    NavigationDestination(icon: Icon(Icons.light_mode_outlined), label: 'Lights'),
+                    NavigationDestination(icon: Icon(Icons.notifications_outlined), label: 'Alerts'),
+                    NavigationDestination(icon: Icon(Icons.settings_outlined), label: 'Settings'),
+                  ],
+                ),
                 body: AnimatedContainer(
                   duration: const Duration(milliseconds: 500),
                   decoration: BoxDecoration(
@@ -518,8 +707,8 @@ jobs:
                           radius: 1.1,
                           colors: [accent.withValues(alpha: 0.28), const Color(0xFF090A10)])),
                   child: SafeArea(
-                    child: Column(children: [
-                      hero(accent),
+                    child: tab == 1 ? alertsPage() : tab == 2 ? settingsPage(accent) : Column(children: [
+                    hero(accent),
                       SizedBox(
                         height: 48,
                         child: ListView(
@@ -548,29 +737,6 @@ jobs:
                           childAspectRatio: 1.05,
                           children: [for (final n in names) card(n)],
                         ),
-                      ),
-                      Container(
-                        padding: const EdgeInsets.fromLTRB(20, 8, 16, 12),
-                        decoration: const BoxDecoration(
-                            color: Color(0xFF12131C),
-                            borderRadius: BorderRadius.vertical(top: Radius.circular(32))),
-                        child: Row(children: [
-                          Expanded(
-                            child: Column(mainAxisSize: MainAxisSize.min, children: [
-                              slider(Icons.wb_sunny_outlined, bright, 1, 100, accent, (x) => bright = x),
-                              slider(Icons.speed, speed, 0.25, 3, accent, (x) => speed = x),
-                            ]),
-                          ),
-                          const SizedBox(width: 8),
-                          IconButton.filled(
-                            onPressed: stop,
-                            iconSize: 34,
-                            padding: const EdgeInsets.all(18),
-                            style: IconButton.styleFrom(
-                                backgroundColor: const Color(0xFFFF3B5C), foregroundColor: Colors.white),
-                            icon: const Icon(Icons.power_settings_new),
-                          ),
-                        ]),
                       ),
                     ]),
                   ),
@@ -625,18 +791,27 @@ jobs:
                           result.success(null)
                           return@setMethodCallHandler
                       }
-                      if (call.method == "getAlert") {
-                          result.success(prefs.getString("alertName", null))
+                      if (call.method == "getRules") {
+                          result.success(prefs.getString("rules", null))
                           return@setMethodCallHandler
                       }
-                      if (call.method == "setAlert") {
-                          prefs.edit().putString("alertName", call.argument<String>("name"))
-                              .putString("alert", call.argument<String>("json")).apply()
-                          val enabled = android.provider.Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
-                          if (call.argument<String>("name") != null && enabled?.contains(packageName) != true) {
-                              startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                          }
+                      if (call.method == "setRules") {
+                          prefs.edit().putString("rules", call.arguments as String).apply()
                           result.success(null)
+                          return@setMethodCallHandler
+                      }
+                      if (call.method == "access") {
+                          startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                          result.success(null)
+                          return@setMethodCallHandler
+                      }
+                      if (call.method == "apps") {
+                          val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                          result.success(packageManager.queryIntentActivities(main, 0)
+                              .filter { it.activityInfo.packageName != packageName }
+                              .map { listOf(it.loadLabel(packageManager).toString(), it.activityInfo.packageName) }
+                              .distinctBy { it[1] }
+                              .sortedBy { it[0].lowercase() })
                           return@setMethodCallHandler
                       }
                       if (call.method == "getNotify") {
@@ -964,10 +1139,21 @@ jobs:
               override fun onNotificationPosted(sbn: StatusBarNotification) {
                   val flags = sbn.notification.flags
                   if (sbn.packageName == packageName || sbn.isOngoing || flags and Notification.FLAG_GROUP_SUMMARY != 0) return
-                  val effect = getSharedPreferences("ui", MODE_PRIVATE).getString("alert", null) ?: return
+                  val saved = getSharedPreferences("ui", MODE_PRIVATE).getString("rules", null) ?: return
+                  val rules = org.json.JSONObject(saved)
+                  val rule = rules.optJSONObject(sbn.packageName) ?: rules.optJSONObject("*") ?: return
+                  val effect = rule.getString("json")
                   val now = SystemClock.elapsedRealtime()
-                  if (now - last < 8000) return
+                  if (now - last < 6000) return
                   last = now
+                  send(effect)
+                  // End after 6 s with a short blank effect.
+                  Handler(Looper.getMainLooper()).postDelayed({
+                      send("""{"sceneId":0,"repeat":0,"combineName":"off","effects":[{"type":"strobe","lightName":"off","brightness":1,"periodTime":100,"count":1,"totalTime":100,"isCountPriority":true,"firstLightColor":"000000","secondLightColor":"000000","thirdLightColor":"000000","fourthLightColor":"000000"}]}""")
+                  }, 6000)
+              }
+          
+              private fun send(effect: String) {
                   val data = Parcel.obtain()
                   val reply = Parcel.obtain()
                   try {
@@ -999,6 +1185,7 @@ jobs:
           s=s.replace('<application','<uses-permission android:name="android.permission.INTERNET"/>\n<application',1)
           s=s.replace('</application>','<service android:name=".UpdateJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE"/></application>')
           s=s.replace('</application>','<service android:name=".AlertListener" android:exported="true" android:label="Monster Halo" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"><intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter></service></application>')
+          s=s.replace('<application','<queries><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent></queries>\n<application',1)
           open(p,'w').write(s)
           PY
           rm android/app/src/main/res/mipmap-*/ic_launcher.png
