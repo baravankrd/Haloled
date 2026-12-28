@@ -367,9 +367,9 @@ jobs:
             }
             
             // A 6 second effect for one notification.
-            String effect(String name) {
+            String effect(String name, [int ms = 6000]) {
               final names = combos[name] ?? [name];
-              length = 6000 ~/ names.length;
+              length = ms ~/ names.length;
               final parts = [for (final n in names) segment(n)];
               length = null;
               return jsonEncode(HaloEffect(segments: parts, repeat: 0, keepGoingOnScreenOff: true).toJson());
@@ -502,7 +502,7 @@ jobs:
                                   'label': label,
                                   'title': useStyle ? name : 'Custom colour · ${kinds[codes[code]]}',
                                   'color': shown,
-                                  'json': effect(name),
+                                  'json': effect(name, pkg == '@assistant' ? 60000 : 6000),
                                 });
                                 all.remove('_rule');
                                 Navigator.pop(ctx);
@@ -548,13 +548,13 @@ jobs:
               final rule = rules['@assistant'];
               return ListView(padding: const EdgeInsets.all(16), children: [
                 const Text('Assistant', style: TextStyle(fontSize: 30, fontWeight: FontWeight.w800)),
-                const Text('Lights the ring for 6 seconds when your assistant opens', style: TextStyle(color: Colors.white60)),
+                const Text('The ring loops while your assistant is on screen', style: TextStyle(color: Colors.white60)),
                 const SizedBox(height: 16),
                 Card(
                   child: ListTile(
                     leading: const Icon(Icons.accessibility_new),
                     title: const Text('Accessibility access'),
-                    subtitle: const Text('Required. Only used to see when the assistant opens.'),
+                    subtitle: const Text('Required. Only used to see if the assistant is on screen.'),
                     onTap: () => service.invokeMethod('accessibility'),
                   ),
                 ),
@@ -1273,20 +1273,43 @@ jobs:
           KT
           cat > android/app/src/main/kotlin/com/example/monster_halo_example/AssistantService.kt <<'KT'
           package com.example.monster_halo_example
-          
+
           import android.accessibilityservice.AccessibilityService
-          import android.content.Intent
+          import android.os.*
           import android.provider.Settings
           import android.view.accessibility.AccessibilityEvent
           import java.io.File
-          
+
           class AssistantService : AccessibilityService() {
-              private var inside = false
-          
+              private val token = Binder()
+              private val handler = Handler(Looper.getMainLooper())
+              private var on = false
+              private var assistant = ""
+              private var json = ""
+              private var length = 60000L
+              private var nextSend = 0L
+              private var started = 0L
+              private var misses = 0
+              private var lastId = -1
+
+              // Looks once a second while lit. Stops after two misses, screen off or 5 minutes.
+              private val watch = object : Runnable {
+                  override fun run() {
+                      val now = SystemClock.elapsedRealtime()
+                      val visible = windows.any { it.root?.packageName?.toString() == assistant }
+                      misses = if (visible) 0 else misses + 1
+                      if (misses >= 2 || !getSystemService(PowerManager::class.java).isInteractive || now - started > 300000) {
+                          stop()
+                          return
+                      }
+                      if (now >= nextSend) play(now)
+                      handler.postDelayed(this, 1000)
+                  }
+              }
+
               override fun onAccessibilityEvent(event: AccessibilityEvent) {
                   val app = event.packageName?.toString() ?: return
-                  // System panels and keyboards don't mean the assistant closed.
-                  if (app == "com.android.systemui" || app.contains("inputmethod")) return
+                  if (on || HaloService.running) return
                   // Android may refuse to tell apps the default assistant, so fall back to Google.
                   val chosen = try {
                       (Settings.Secure.getString(contentResolver, "assistant")
@@ -1294,27 +1317,75 @@ jobs:
                   } catch (_: Exception) {
                       null
                   } ?: "com.google.android.googlequicksearchbox"
-                  val open = app == chosen || app == "com.google.android.apps.bard"
-                  val opened = open && !inside
-                  inside = open
-                  if (!opened) return
+                  if (app != chosen && app != "com.google.android.apps.bard") return
                   val file = File(filesDir, "rules.json")
                   if (!file.exists()) return
                   val rule = org.json.JSONObject(file.readText()).optJSONObject("@assistant") ?: return
-                  if (HaloService.running) return
-                  try {
-                      startForegroundService(Intent(this, HaloService::class.java)
-                          .putExtra("json", rule.getString("json")).putExtra("name", "Assistant light")
-                          .putExtra("interval", 6000).putExtra("alert", true))
-                  } catch (_: Exception) {
+                  json = rule.getString("json")
+                  val parts = org.json.JSONObject(json).optJSONArray("effects") ?: return
+                  length = (0 until parts.length()).sumOf { parts.getJSONObject(it).optLong("totalTime") }
+                      .takeIf { it > 0 } ?: 60000L
+                  assistant = app
+                  on = true
+                  misses = 0
+                  started = SystemClock.elapsedRealtime()
+                  play(started)
+                  handler.postDelayed(watch, 1500)
+              }
+
+              private fun play(now: Long) {
+                  val old = lastId
+                  lastId = tx(5) { write(it, json) }
+                  if (old > 0 && old != lastId) tx(6) { it.writeInt(old) }
+                  nextSend = now + length
+              }
+
+              private fun write(data: Parcel, effect: String) {
+                  data.writeStrongBinder(token)
+                  data.writeString("dev.amarnath.monster_halo")
+                  data.writeString(effect)
+              }
+
+              private fun stop() {
+                  handler.removeCallbacks(watch)
+                  if (!on) return
+                  on = false
+                  if (lastId > 0) tx(6) { it.writeInt(lastId) }
+                  tx(8) {}
+                  lastId = -1
+                  tx(5) { write(it, """{"sceneId":0,"repeat":0,"combineName":"off","effects":[{"type":"strobe","lightName":"off","brightness":1,"periodTime":100,"count":1,"totalTime":100,"isCountPriority":true,"firstLightColor":"000000","secondLightColor":"000000","thirdLightColor":"000000","fourthLightColor":"000000"}]}""") }
+              }
+
+              private fun tx(code: Int, fill: (Parcel) -> Unit): Int {
+                  val data = Parcel.obtain()
+                  val reply = Parcel.obtain()
+                  return try {
+                      val binder = Class.forName("android.os.ServiceManager")
+                          .getMethod("getService", String::class.java)
+                          .invoke(null, "vivo_light_service") as IBinder
+                      data.writeInterfaceToken("vivo.app.vivolight.IVivoLightManager")
+                      fill(data)
+                      binder.transact(code, data, reply, 0)
+                      reply.readException()
+                      if (reply.dataAvail() > 0) reply.readInt() else 0
+                  } catch (_: Throwable) {
+                      -1
+                  } finally {
+                      data.recycle()
+                      reply.recycle()
                   }
               }
-          
-              override fun onInterrupt() {}
+
+              override fun onInterrupt() = stop()
+
+              override fun onDestroy() {
+                  stop()
+                  super.onDestroy()
+              }
           }
           KT
           mkdir -p android/app/src/main/res/xml
-          echo '<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android" android:accessibilityEventTypes="typeWindowStateChanged" android:accessibilityFeedbackType="feedbackGeneric" android:canRetrieveWindowContent="false"/>' > android/app/src/main/res/xml/assistant.xml
+          echo '<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android" android:accessibilityEventTypes="typeWindowStateChanged" android:accessibilityFeedbackType="feedbackGeneric" android:canRetrieveWindowContent="true" android:accessibilityFlags="flagRetrieveInteractiveWindows"/>' > android/app/src/main/res/xml/assistant.xml
           python3 - <<'PY'
           import re
           p='android/app/src/main/AndroidManifest.xml'
