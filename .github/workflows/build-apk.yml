@@ -7,7 +7,7 @@ jobs:
   apk:
     runs-on: ubuntu-latest
     env:
-      APP_VERSION: '1.3'
+      APP_VERSION: '1.4'
     steps:
       - uses: actions/setup-java@v4
         with:
@@ -261,6 +261,7 @@ jobs:
             @override
             void initState() {
               super.initState();
+              service.invokeMethod<String>('getAlert').then((n) => setState(() => alert = n));
               service.invokeMethod<String>('load').then((s) {
                 if (s == null) return;
                 final m = jsonDecode(s);
@@ -272,6 +273,25 @@ jobs:
                   }
                 });
               });
+            }
+            
+            String? alert;
+            
+            Future<void> setAlert(String n) async {
+              final off = alert == n;
+              final wasStaying = stay;
+              stay = false;
+              final parts = [for (final x in combos[n] ?? [n]) segment(x)];
+              stay = wasStaying;
+              setState(() => alert = off ? null : n);
+              await service.invokeMethod('setAlert', {
+                'name': alert,
+                'json': off ? null : jsonEncode(HaloEffect(segments: parts, repeat: 0, keepGoingOnScreenOff: true).toJson()),
+              });
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(off ? 'Notification light off' : '$n will play on notifications')));
+              }
             }
             
             void save() => service.invokeMethod('save', jsonEncode({'favs': favs.toList(), 'mine': mine}));
@@ -393,7 +413,7 @@ jobs:
                         const Text('Monster Halo', style: TextStyle(fontSize: 14, color: Colors.white54)),
                         Text(current ?? 'Lights off',
                             style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800, height: 1.15)),
-                        Text(current == null ? 'Pick a light below' : (stay ? 'Staying on' : 'Playing once'),
+                        Text(current == null ? 'Tap to play, hold for notifications' : (stay ? 'Staying on' : 'Playing once'),
                             style: TextStyle(color: accent)),
                       ]),
                     ),
@@ -423,6 +443,7 @@ jobs:
               final on = n == current;
               return GestureDetector(
                 onTap: () => start(n, false),
+                onLongPress: () => setAlert(n),
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 250),
                   padding: const EdgeInsets.all(14),
@@ -455,7 +476,7 @@ jobs:
                       ),
                     ]),
                     const Spacer(),
-                    Text(n, maxLines: 1, overflow: TextOverflow.ellipsis,
+                    Text(alert == n ? '🔔 $n' : n, maxLines: 1, overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
                     Text(note(n, speed), maxLines: 2, overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontSize: 12, color: Colors.white60)),
@@ -601,6 +622,20 @@ jobs:
                       val prefs = getSharedPreferences("ui", MODE_PRIVATE)
                       if (call.method == "check") {
                           UpdateJob.checkNow(this)
+                          result.success(null)
+                          return@setMethodCallHandler
+                      }
+                      if (call.method == "getAlert") {
+                          result.success(prefs.getString("alertName", null))
+                          return@setMethodCallHandler
+                      }
+                      if (call.method == "setAlert") {
+                          prefs.edit().putString("alertName", call.argument<String>("name"))
+                              .putString("alert", call.argument<String>("json")).apply()
+                          val enabled = android.provider.Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
+                          if (call.argument<String>("name") != null && enabled?.contains(packageName) != true) {
+                              startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                          }
                           result.success(null)
                           return@setMethodCallHandler
                       }
@@ -821,6 +856,52 @@ jobs:
                           thread { check(activity, activity, true) }
                       }
                       
+                      private fun popup(activity: Activity, tag: String, notes: String, url: String) {
+                          val dp = activity.resources.displayMetrics.density
+                          fun px(v: Int) = (v * dp).toInt()
+                          fun round(radius: Int, vararg colors: Int) = android.graphics.drawable.GradientDrawable(
+                              android.graphics.drawable.GradientDrawable.Orientation.TL_BR, colors).apply { cornerRadius = radius * dp }
+                          fun text(value: String, size: Float, color: Long) = android.widget.TextView(activity).apply {
+                              text = value
+                              textSize = size
+                              setTextColor(color.toInt())
+                              gravity = android.view.Gravity.CENTER
+                          }
+                          val dialog = android.app.Dialog(activity)
+                          dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+                          val card = android.widget.LinearLayout(activity).apply {
+                              orientation = android.widget.LinearLayout.VERTICAL
+                              setPadding(px(24), px(28), px(24), px(16))
+                              background = round(32, 0xFF1D2140.toInt(), 0xFF12131C.toInt(), 0xFF231236.toInt())
+                          }
+                          card.addView(text("\u2726", 44f, 0xFF40F0FF))
+                          card.addView(text("Update available", 22f, 0xFFFFFFFF).apply { setTypeface(null, android.graphics.Typeface.BOLD) })
+                          card.addView(text("Monster Halo $tag", 14f, 0xFFB7A0FF))
+                          if (notes.isNotBlank()) {
+                              val scroll = android.widget.ScrollView(activity)
+                              scroll.addView(text(notes, 14f, 0xFFC8CAD8).apply { gravity = android.view.Gravity.START })
+                              card.addView(scroll, android.widget.LinearLayout.LayoutParams(-1, px(150)).apply { topMargin = px(16) })
+                          }
+                          val update = text("Update now", 16f, 0xFF090A10).apply {
+                              setTypeface(null, android.graphics.Typeface.BOLD)
+                              setPadding(0, px(15), 0, px(15))
+                              background = round(28, 0xFF40F0FF.toInt(), 0xFFD050FF.toInt())
+                              setOnClickListener {
+                                  dialog.dismiss()
+                                  activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                              }
+                          }
+                          card.addView(update, android.widget.LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(20) })
+                          card.addView(text("Later", 14f, 0xFF9A9CB0).apply {
+                              setPadding(0, px(14), 0, px(6))
+                              setOnClickListener { dialog.dismiss() }
+                          })
+                          dialog.setContentView(card)
+                          dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0))
+                          dialog.show()
+                          dialog.window?.setLayout((activity.resources.displayMetrics.widthPixels * 0.86).toInt(), -2)
+                      }
+                      
                       private fun say(activity: Activity, text: String) {
                           activity.runOnUiThread { android.widget.Toast.makeText(activity, text, android.widget.Toast.LENGTH_LONG).show() }
                       }
@@ -841,13 +922,7 @@ jobs:
                           if (activity != null) {
                               activity.runOnUiThread {
                                   if (!activity.isFinishing) {
-                                      AlertDialog.Builder(activity)
-                                          .setTitle("Monster Halo $tag is out")
-                                          .setPositiveButton("Update") { _, _ ->
-                                              activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(latest.getString("html_url"))))
-                                          }
-                                          .setNegativeButton("Later", null)
-                                          .show()
+                                      popup(activity, tag, latest.optString("body"), latest.getString("html_url"))
                                   }
                               }
                               return
@@ -874,6 +949,44 @@ jobs:
           }
           KT
           sed -i "s|__REPO__|$GITHUB_REPOSITORY|; s|__VERSION__|$APP_VERSION|g" android/app/src/main/kotlin/com/example/monster_halo_example/UpdateJob.kt
+          cat > android/app/src/main/kotlin/com/example/monster_halo_example/AlertListener.kt <<'KT'
+          package com.example.monster_halo_example
+          
+          import android.app.Notification
+          import android.os.*
+          import android.service.notification.NotificationListenerService
+          import android.service.notification.StatusBarNotification
+          
+          class AlertListener : NotificationListenerService() {
+              private val token = Binder()
+              private var last = 0L
+          
+              override fun onNotificationPosted(sbn: StatusBarNotification) {
+                  val flags = sbn.notification.flags
+                  if (sbn.packageName == packageName || sbn.isOngoing || flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+                  val effect = getSharedPreferences("ui", MODE_PRIVATE).getString("alert", null) ?: return
+                  val now = SystemClock.elapsedRealtime()
+                  if (now - last < 8000) return
+                  last = now
+                  val data = Parcel.obtain()
+                  val reply = Parcel.obtain()
+                  try {
+                      val binder = Class.forName("android.os.ServiceManager")
+                          .getMethod("getService", String::class.java)
+                          .invoke(null, "vivo_light_service") as IBinder
+                      data.writeInterfaceToken("vivo.app.vivolight.IVivoLightManager")
+                      data.writeStrongBinder(token)
+                      data.writeString("dev.amarnath.monster_halo")
+                      data.writeString(effect)
+                      binder.transact(5, data, reply, 0)
+                  } catch (_: Throwable) {
+                  } finally {
+                      data.recycle()
+                      reply.recycle()
+                  }
+              }
+          }
+          KT
           python3 - <<'PY'
           import re
           p='android/app/src/main/AndroidManifest.xml'
@@ -885,6 +998,7 @@ jobs:
           s=s.replace('</application>','<service android:name=".HaloTile" android:process=":halo" android:exported="true" android:label="Monster Halo" android:icon="@mipmap/ic_launcher" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"><intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter></service></application>')
           s=s.replace('<application','<uses-permission android:name="android.permission.INTERNET"/>\n<application',1)
           s=s.replace('</application>','<service android:name=".UpdateJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE"/></application>')
+          s=s.replace('</application>','<service android:name=".AlertListener" android:exported="true" android:label="Monster Halo" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"><intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter></service></application>')
           open(p,'w').write(s)
           PY
           rm android/app/src/main/res/mipmap-*/ic_launcher.png
