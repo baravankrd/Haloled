@@ -375,6 +375,17 @@ jobs:
               return jsonEncode(HaloEffect(segments: parts, repeat: 0, keepGoingOnScreenOff: true).toJson());
             }
             
+            String report = '';
+            
+            Future<void> checkAlerts({bool test = false}) async {
+              if (test) {
+                await service.invokeMethod('test');
+                await Future.delayed(const Duration(seconds: 2));
+              }
+              final text = await service.invokeMethod<String>('status') ?? '';
+              if (mounted) setState(() => report = text);
+            }
+            
             Future<void> addApp() async {
               final list = await service.invokeListMethod<List<Object?>>('apps') ?? [];
               if (!mounted) return;
@@ -527,6 +538,9 @@ jobs:
                       ),
                     ),
                   const SizedBox(height: 12),
+                  OutlinedButton.icon(onPressed: () => checkAlerts(test: true), icon: const Icon(Icons.bolt), label: const Text('Send test alert')),
+                  OutlinedButton.icon(onPressed: checkAlerts, icon: const Icon(Icons.info_outline), label: const Text('Check status')),
+                  if (report.isNotEmpty) Card(child: Padding(padding: const EdgeInsets.all(16), child: SelectableText(report))),
                   FilledButton.icon(onPressed: addApp, icon: const Icon(Icons.add), label: const Text('Add app')),
                 ]);
             
@@ -779,6 +793,9 @@ jobs:
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                       UpdateJob.onOpen(this)
+                      getSharedPreferences("ui", MODE_PRIVATE).getString("rules", null)?.let { java.io.File(filesDir, "rules.json").writeText(it) }
+                      val listener = android.content.ComponentName(this, AlertListener::class.java)
+                      for (state in listOf(2, 1)) packageManager.setComponentEnabledSetting(listener, state, android.content.pm.PackageManager.DONT_KILL_APP)
                   if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
               }
 
@@ -797,6 +814,22 @@ jobs:
                       }
                       if (call.method == "setRules") {
                           prefs.edit().putString("rules", call.arguments as String).apply()
+                          java.io.File(filesDir, "rules.json").writeText(call.arguments as String)
+                          result.success(null)
+                          return@setMethodCallHandler
+                      }
+                      if (call.method == "status") {
+                          val allowed = android.provider.Settings.Secure.getString(contentResolver, "enabled_notification_listeners")?.contains(packageName) == true
+                          val file = java.io.File(filesDir, "status.txt")
+                          result.success("Access: " + (if (allowed) "allowed" else "NOT allowed") + "\n" +
+                              (if (file.exists()) file.readText() else "Listener has not started"))
+                          return@setMethodCallHandler
+                      }
+                      if (call.method == "test") {
+                          val manager = getSystemService(android.app.NotificationManager::class.java)
+                          manager.createNotificationChannel(android.app.NotificationChannel("test", "Test alerts", android.app.NotificationManager.IMPORTANCE_DEFAULT))
+                          manager.notify(99, android.app.Notification.Builder(this, "test")
+                              .setSmallIcon(android.R.drawable.star_on).setContentTitle("Monster Halo test").setTimeoutAfter(8000).build())
                           result.success(null)
                           return@setMethodCallHandler
                       }
@@ -888,7 +921,7 @@ jobs:
                   json = intent.getStringExtra("json") ?: ""
                   keep = intent.getBooleanExtra("keep", false)
                   running = true
-                  getSharedPreferences("last", MODE_PRIVATE).edit().putString("intent", intent.toUri(Intent.URI_INTENT_SCHEME)).apply()
+                  if (!intent.getBooleanExtra("alert", false)) getSharedPreferences("last", MODE_PRIVATE).edit().putString("intent", intent.toUri(Intent.URI_INTENT_SCHEME)).apply()
                   val sleep = intent.getIntExtra("sleep", 0)
                   if (sleep > 0) handler.postDelayed({ keep = false; off(); stopSelf() }, sleep * 60000L)
                   interval = intent.getIntExtra("interval", 8000).toLong()
@@ -1127,36 +1160,64 @@ jobs:
           cat > android/app/src/main/kotlin/com/example/monster_halo_example/AlertListener.kt <<'KT'
           package com.example.monster_halo_example
           
+          import android.content.Intent
           import android.app.Notification
+          import android.content.ComponentName
           import android.os.*
           import android.service.notification.NotificationListenerService
           import android.service.notification.StatusBarNotification
+          import java.io.File
           
           class AlertListener : NotificationListenerService() {
               private val token = Binder()
               private var last = 0L
           
-              override fun onNotificationPosted(sbn: StatusBarNotification) {
-                  val flags = sbn.notification.flags
-                  if (sbn.packageName == packageName || sbn.isOngoing || flags and Notification.FLAG_GROUP_SUMMARY != 0) return
-                  val saved = getSharedPreferences("ui", MODE_PRIVATE).getString("rules", null) ?: return
-                  val rules = org.json.JSONObject(saved)
-                  val rule = rules.optJSONObject(sbn.packageName) ?: rules.optJSONObject("*") ?: return
-                  val effect = rule.getString("json")
-                  val now = SystemClock.elapsedRealtime()
-                  if (now - last < 6000) return
-                  last = now
-                  send(effect)
-                  // End after 6 s with a short blank effect.
-                  Handler(Looper.getMainLooper()).postDelayed({
-                      send("""{"sceneId":0,"repeat":0,"combineName":"off","effects":[{"type":"strobe","lightName":"off","brightness":1,"periodTime":100,"count":1,"totalTime":100,"isCountPriority":true,"firstLightColor":"000000","secondLightColor":"000000","thirdLightColor":"000000","fourthLightColor":"000000"}]}""")
-                  }, 6000)
+              private fun log(text: String) {
+                  val time = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+                  File(filesDir, "status.txt").writeText("$time  $text")
               }
           
-              private fun send(effect: String) {
+              override fun onListenerConnected() = log("Listener connected")
+          
+              override fun onListenerDisconnected() {
+                  log("Listener disconnected")
+                  requestRebind(ComponentName(this, AlertListener::class.java))
+              }
+          
+              override fun onNotificationPosted(sbn: StatusBarNotification) {
+                  val test = sbn.packageName == packageName && sbn.id == 99
+                  val flags = sbn.notification.flags
+                  if (!test && (sbn.packageName == packageName || sbn.isOngoing || flags and Notification.FLAG_GROUP_SUMMARY != 0)) return
+                  val file = File(filesDir, "rules.json")
+                  val rules = org.json.JSONObject(if (file.exists()) file.readText() else "{}")
+                  val rule = if (test) rules.keys().asSequence().firstOrNull()?.let { rules.getJSONObject(it) }
+                      else rules.optJSONObject(sbn.packageName) ?: rules.optJSONObject("*")
+                  if (rule == null) {
+                      log("Got ${sbn.packageName}, but it has no saved rule")
+                      return
+                  }
+                  val now = SystemClock.elapsedRealtime()
+                  if (!test && now - last < 6000) return
+                  last = now
+                  val effect = rule.getString("json")
+                  if (!HaloService.running) {
+                      try {
+                          startForegroundService(Intent(this, HaloService::class.java)
+                              .putExtra("json", effect).putExtra("name", "Notification light")
+                              .putExtra("interval", 6000).putExtra("alert", true))
+                          log("Got ${sbn.packageName}: sent through the light service")
+                          return
+                      } catch (e: Exception) {
+                          log("Service blocked: ${e.javaClass.simpleName}")
+                      }
+                  }
+                  log("Got ${sbn.packageName}: sent directly, reply ${send(effect)}")
+              }
+          
+              private fun send(effect: String): String {
                   val data = Parcel.obtain()
                   val reply = Parcel.obtain()
-                  try {
+                  return try {
                       val binder = Class.forName("android.os.ServiceManager")
                           .getMethod("getService", String::class.java)
                           .invoke(null, "vivo_light_service") as IBinder
@@ -1165,7 +1226,10 @@ jobs:
                       data.writeString("dev.amarnath.monster_halo")
                       data.writeString(effect)
                       binder.transact(5, data, reply, 0)
-                  } catch (_: Throwable) {
+                      reply.readException()
+                      if (reply.dataAvail() > 0) reply.readInt().toString() else "empty"
+                  } catch (e: Throwable) {
+                      e.javaClass.simpleName
                   } finally {
                       data.recycle()
                       reply.recycle()
@@ -1184,7 +1248,7 @@ jobs:
           s=s.replace('</application>','<service android:name=".HaloTile" android:process=":halo" android:exported="true" android:label="Monster Halo" android:icon="@mipmap/ic_launcher" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"><intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter></service></application>')
           s=s.replace('<application','<uses-permission android:name="android.permission.INTERNET"/>\n<application',1)
           s=s.replace('</application>','<service android:name=".UpdateJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE"/></application>')
-          s=s.replace('</application>','<service android:name=".AlertListener" android:exported="true" android:label="Monster Halo" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"><intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter></service></application>')
+          s=s.replace('</application>','<service android:name=".AlertListener" android:process=":halo"  android:exported="true" android:label="Monster Halo" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"><intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter></service></application>')
           s=s.replace('<application','<queries><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent></queries>\n<application',1)
           open(p,'w').write(s)
           PY
