@@ -7,7 +7,7 @@ jobs:
   apk:
     runs-on: ubuntu-latest
     env:
-      APP_VERSION: '1.6'
+      APP_VERSION: '1.7'
     steps:
       - uses: actions/setup-java@v4
         with:
@@ -560,6 +560,25 @@ jobs:
                 ),
                 Card(
                   child: ListTile(
+                    leading: const Icon(Icons.school_outlined),
+                    title: const Text('Teach my assistant'),
+                    subtitle: const Text('Tap, then open your assistant within 30 seconds'),
+                    onTap: () => service.invokeMethod('learn'),
+                  ),
+                ),
+                Card(
+                  child: ListTile(
+                    leading: const Icon(Icons.help_outline),
+                    title: const Text('Show detected assistant'),
+                    onTap: () async {
+                      final app = await service.invokeMethod<String>('learned');
+                      if (!mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(app ?? 'Nothing detected yet')));
+                    },
+                  ),
+                ),
+                Card(
+                  child: ListTile(
                     leading: CircleAvatar(backgroundColor: Color(rule?['color'] ?? 0xFF333644)),
                     title: Text(rule?['title'] ?? 'No style chosen'),
                     subtitle: const Text('Tap to choose a colour or style'),
@@ -860,6 +879,16 @@ jobs:
                           manager.notify(99, android.app.Notification.Builder(this, "test")
                               .setSmallIcon(android.R.drawable.star_on).setContentTitle("Monster Halo test").setTimeoutAfter(8000).build())
                           result.success(null)
+                          return@setMethodCallHandler
+                      }
+                      if (call.method == "learn") {
+                          java.io.File(filesDir, "learn").writeText("1")
+                          result.success(null)
+                          return@setMethodCallHandler
+                      }
+                      if (call.method == "learned") {
+                          val file = java.io.File(filesDir, "assistant.txt")
+                          result.success(if (file.exists()) file.readText() else null)
                           return@setMethodCallHandler
                       }
                       if (call.method == "accessibility") {
@@ -1309,6 +1338,18 @@ jobs:
 
               override fun onAccessibilityEvent(event: AccessibilityEvent) {
                   val app = event.packageName?.toString() ?: return
+                  val learn = File(filesDir, "learn")
+                  if (learn.exists()) {
+                      val home = packageManager.resolveActivity(android.content.Intent(android.content.Intent.ACTION_MAIN)
+                          .addCategory(android.content.Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName
+                      if (System.currentTimeMillis() - learn.lastModified() > 30000) {
+                          learn.delete()
+                      } else if (app != packageName && app != home && app != "com.android.systemui" && !app.contains("inputmethod")) {
+                          File(filesDir, "assistant.txt").writeText(app)
+                          learn.delete()
+                      }
+                  }
+                  val taught = File(filesDir, "assistant.txt").let { if (it.exists()) it.readText() else null }
                   if (on || HaloService.running) return
                   // Android may refuse to tell apps the default assistant, so fall back to Google.
                   val chosen = try {
@@ -1317,7 +1358,8 @@ jobs:
                   } catch (_: Exception) {
                       null
                   } ?: "com.google.android.googlequicksearchbox"
-                  if (app != chosen && app != "com.google.android.apps.bard") return
+                  if (app != taught && app != chosen && app != "com.google.android.apps.bard" &&
+                      app != "com.google.android.googlequicksearchbox") return
                   val file = File(filesDir, "rules.json")
                   if (!file.exists()) return
                   val rule = org.json.JSONObject(file.readText()).optJSONObject("@assistant") ?: return
