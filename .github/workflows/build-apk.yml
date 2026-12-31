@@ -527,7 +527,15 @@ jobs:
                       onTap: () => service.invokeMethod('access'),
                     ),
                   ),
-                  for (final e in rules.entries.where((e) => e.key != '@assistant'))
+                  Card(
+                    child: SwitchListTile(
+                      title: const Text('Notification lights'),
+                      subtitle: const Text('Your app choices are kept when off'),
+                      value: !rules.containsKey('@off'),
+                      onChanged: (on) => putRule('@off', on ? null : {}),
+                    ),
+                  ),
+                  for (final e in rules.entries.where((e) => !e.key.startsWith('@')))
                   Card(
                       child: ListTile(
                         leading: CircleAvatar(backgroundColor: Color(e.value['color'])),
@@ -590,6 +598,39 @@ jobs:
                 ),
               ]);
             }
+            
+            double minutes = 10;
+            int timerColor = 0x00FFD0;
+            
+            Widget timerPage() => ListView(padding: const EdgeInsets.all(16), children: [
+                  const Text('Visual timer', style: TextStyle(fontSize: 30, fontWeight: FontWeight.w800)),
+                  const Text('One light goes out after each quarter of the time', style: TextStyle(color: Colors.white60)),
+                  const SizedBox(height: 24),
+                  Center(child: Text('${minutes.round()} min', style: const TextStyle(fontSize: 56, fontWeight: FontWeight.w800))),
+                  Slider(value: minutes, min: 1, max: 60, divisions: 59, onChanged: (v) => setState(() => minutes = v)),
+                  Wrap(alignment: WrapAlignment.center, spacing: 12, children: [
+                    for (final c in [0x00FFD0, 0x0060FF, 0x00FF40, 0xFFD000, 0xFF00A0, 0xFFFFFF])
+                      GestureDetector(
+                        onTap: () => setState(() => timerColor = c),
+                        child: CircleAvatar(
+                          backgroundColor: Color(0xFF000000 | c),
+                          child: c == timerColor ? const Icon(Icons.check, color: Colors.black) : null,
+                        ),
+                      ),
+                  ]),
+                  const SizedBox(height: 24),
+                  FilledButton.icon(
+                    icon: const Icon(Icons.play_arrow),
+                    label: const Text('Start timer'),
+                    onPressed: () async {
+                      await stop();
+                      await service.invokeMethod('timer', {'minutes': minutes.round(), 'color': timerColor});
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                      icon: const Icon(Icons.stop), label: const Text('Stop timer'), onPressed: () => service.invokeMethod('timerStop')),
+                ]);
             
             Widget settingsPage(Color accent) => ListView(padding: const EdgeInsets.all(16), children: [
                   const Text('Settings', style: TextStyle(fontSize: 30, fontWeight: FontWeight.w800)),
@@ -758,6 +799,7 @@ jobs:
                     NavigationDestination(icon: Icon(Icons.light_mode_outlined), label: 'Lights'),
                     NavigationDestination(icon: Icon(Icons.notifications_outlined), label: 'Alerts'),
                     NavigationDestination(icon: Icon(Icons.assistant_outlined), label: 'Assistant'),
+                    NavigationDestination(icon: Icon(Icons.timer_outlined), label: 'Timer'),
                     NavigationDestination(icon: Icon(Icons.settings_outlined), label: 'Settings'),
                   ],
                 ),
@@ -769,7 +811,7 @@ jobs:
                           radius: 1.1,
                           colors: [accent.withValues(alpha: 0.28), const Color(0xFF090A10)])),
                   child: SafeArea(
-                    child: tab == 1 ? alertsPage() : tab == 2 ? assistantPage() : tab == 3 ? settingsPage(accent) : Column(children: [
+                    child: tab == 1 ? alertsPage() : tab == 2 ? assistantPage() : tab == 3 ? timerPage() : tab == 4 ? settingsPage(accent) : Column(children: [
                     hero(accent),
                       SizedBox(
                         height: 48,
@@ -881,6 +923,17 @@ jobs:
                           result.success(null)
                           return@setMethodCallHandler
                       }
+                      if (call.method == "timer") {
+                          startForegroundService(Intent(this, TimerService::class.java)
+                              .putExtra("minutes", call.argument<Int>("minutes")).putExtra("color", call.argument<Int>("color")))
+                          result.success(null)
+                          return@setMethodCallHandler
+                      }
+                      if (call.method == "timerStop") {
+                          startService(Intent(this, TimerService::class.java).setAction("stop"))
+                          result.success(null)
+                          return@setMethodCallHandler
+                      }
                       if (call.method == "learn") {
                           java.io.File(filesDir, "learn").writeText("1")
                           result.success(null)
@@ -960,12 +1013,13 @@ jobs:
               private var lastId = -1
               private var json = ""
               private var keep = false
+              private var alert = false
               private var interval = 8000L
               private var lock: PowerManager.WakeLock? = null
 
               private val tick = object : Runnable {
                   override fun run() {
-                      if (!keep) { stopSelf(); return }
+                      if (!keep) { if (alert) off(); stopSelf(); return }
                       send(json)
                       handler.postDelayed(this, interval)
                   }
@@ -983,6 +1037,7 @@ jobs:
                   }
                   json = intent.getStringExtra("json") ?: ""
                   keep = intent.getBooleanExtra("keep", false)
+                  alert = intent.getBooleanExtra("alert", false)
                   running = true
                   if (!intent.getBooleanExtra("alert", false)) getSharedPreferences("last", MODE_PRIVATE).edit().putString("intent", intent.toUri(Intent.URI_INTENT_SCHEME)).apply()
                   val sleep = intent.getIntExtra("sleep", 0)
@@ -1253,7 +1308,8 @@ jobs:
                   if (!test && (sbn.packageName == packageName || sbn.isOngoing || flags and Notification.FLAG_GROUP_SUMMARY != 0)) return
                   val file = File(filesDir, "rules.json")
                   val rules = org.json.JSONObject(if (file.exists()) file.readText() else "{}")
-                  val rule = if (test) rules.keys().asSequence().firstOrNull { it != "@assistant" }?.let { rules.getJSONObject(it) }
+                  if (!test && (rules.has("@off") || TimerService.running)) return
+                  val rule = if (test) rules.keys().asSequence().firstOrNull { !it.startsWith("@") }?.let { rules.getJSONObject(it) }
                       else rules.optJSONObject(sbn.packageName) ?: rules.optJSONObject("*")
                   if (rule == null) {
                       log("Got ${sbn.packageName}, but it has no saved rule")
@@ -1350,7 +1406,7 @@ jobs:
                       }
                   }
                   val taught = File(filesDir, "assistant.txt").let { if (it.exists()) it.readText() else null }
-                  if (on || HaloService.running) return
+                  if (on || HaloService.running || TimerService.running) return
                   // Android may refuse to tell apps the default assistant, so fall back to Google.
                   val chosen = try {
                       (Settings.Secure.getString(contentResolver, "assistant")
@@ -1428,6 +1484,121 @@ jobs:
           KT
           mkdir -p android/app/src/main/res/xml
           echo '<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android" android:accessibilityEventTypes="typeWindowStateChanged" android:accessibilityFeedbackType="feedbackGeneric" android:canRetrieveWindowContent="true" android:accessibilityFlags="flagRetrieveInteractiveWindows"/>' > android/app/src/main/res/xml/assistant.xml
+          cat > android/app/src/main/kotlin/com/example/monster_halo_example/TimerService.kt <<'KT'
+          package com.example.monster_halo_example
+          
+          import android.app.*
+          import android.content.Intent
+          import android.os.*
+          
+          class TimerService : Service() {
+              companion object { var running = false }
+              private val token = Binder()
+              private val handler = Handler(Looper.getMainLooper())
+              private var lock: PowerManager.WakeLock? = null
+              private var lastId = -1
+              private var end = 0L
+              private var total = 1L
+              private var color = "00FFD0"
+          
+              // Wakes at least every 60 s, and exactly when the next light is due to go out.
+              private val tick = object : Runnable {
+                  override fun run() {
+                      val left = end - SystemClock.elapsedRealtime()
+                      if (left <= 0) {
+                          play("strobe", 4, 400, 10)
+                          handler.postDelayed({ finish() }, 4000)
+                          return
+                      }
+                      val quarter = total / 4
+                      val lit = ((left + quarter - 1) / quarter).toInt().coerceIn(1, 4)
+                      val wait = minOf(left - (lit - 1) * quarter, 60000L).coerceAtLeast(500L)
+                      play("strobe", lit, wait + 500, 1)
+                      handler.postDelayed(this, wait)
+                  }
+              }
+          
+              override fun onBind(intent: Intent?): IBinder? = null
+          
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  handler.removeCallbacksAndMessages(null)
+                  if (intent == null || intent.action == "stop") {
+                      finish()
+                      return START_NOT_STICKY
+                  }
+                  val minutes = intent.getIntExtra("minutes", 10)
+                  color = String.format("%06X", intent.getIntExtra("color", 0x00FFD0))
+                  total = minutes * 60000L
+                  end = SystemClock.elapsedRealtime() + total
+                  running = true
+                  getSystemService(NotificationManager::class.java).createNotificationChannel(
+                      NotificationChannel("halo", "Halo light", NotificationManager.IMPORTANCE_LOW))
+                  val stop = PendingIntent.getService(this, 2,
+                      Intent(this, TimerService::class.java).setAction("stop"), PendingIntent.FLAG_IMMUTABLE)
+                  startForeground(3, Notification.Builder(this, "halo")
+                      .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                      .setContentTitle("Visual timer: $minutes min")
+                      .setWhen(System.currentTimeMillis() + total)
+                      .setUsesChronometer(true).setChronometerCountDown(true)
+                      .addAction(Notification.Action.Builder(null, "Stop", stop).build())
+                      .build())
+                  if (lock == null) {
+                      lock = getSystemService(PowerManager::class.java)
+                          .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "halo:timer")
+                      lock?.acquire(total + 60000)
+                  }
+                  tick.run()
+                  return START_NOT_STICKY
+              }
+          
+              private fun play(type: String, lit: Int, period: Long, count: Int) {
+                  val c = List(4) { if (it < lit) color else "000000" }
+                  val json = """{"sceneId":0,"repeat":0,"combineName":"timer","effects":[{"type":"$type","lightName":"timer","brightness":100,"periodTime":$period,"count":$count,"totalTime":${period * count},"isCountPriority":true,"firstLightColor":"${c[0]}","secondLightColor":"${c[1]}","thirdLightColor":"${c[2]}","fourthLightColor":"${c[3]}"}]}"""
+                  val old = lastId
+                  lastId = tx(5) {
+                      it.writeStrongBinder(token)
+                      it.writeString("dev.amarnath.monster_halo")
+                      it.writeString(json)
+                  }
+                  if (old > 0 && old != lastId) tx(6) { it.writeInt(old) }
+              }
+          
+              private fun finish() {
+                  if (lastId > 0) tx(6) { it.writeInt(lastId) }
+                  tx(8) {}
+                  lastId = -1
+                  stopSelf()
+              }
+          
+              private fun tx(code: Int, fill: (Parcel) -> Unit): Int {
+                  val data = Parcel.obtain()
+                  val reply = Parcel.obtain()
+                  return try {
+                      val binder = Class.forName("android.os.ServiceManager")
+                          .getMethod("getService", String::class.java)
+                          .invoke(null, "vivo_light_service") as IBinder
+                      data.writeInterfaceToken("vivo.app.vivolight.IVivoLightManager")
+                      fill(data)
+                      binder.transact(code, data, reply, 0)
+                      reply.readException()
+                      if (reply.dataAvail() > 0) reply.readInt() else 0
+                  } catch (_: Throwable) {
+                      -1
+                  } finally {
+                      data.recycle()
+                      reply.recycle()
+                  }
+              }
+          
+              override fun onDestroy() {
+                  handler.removeCallbacksAndMessages(null)
+                  if (lock?.isHeld == true) lock?.release()
+                  lock = null
+                  running = false
+                  super.onDestroy()
+              }
+          }
+          KT
           python3 - <<'PY'
           import re
           p='android/app/src/main/AndroidManifest.xml'
@@ -1442,6 +1613,7 @@ jobs:
           s=s.replace('</application>','<service android:name=".AlertListener" android:process=":halo"  android:exported="true" android:label="Monster Halo" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"><intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter></service></application>')
           s=s.replace('<application','<queries><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent></queries>\n<application',1)
           s=s.replace('</application>','<service android:name=".AssistantService" android:process=":halo" android:exported="true" android:label="Monster Halo assistant light" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"><intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter><meta-data android:name="android.accessibilityservice" android:resource="@xml/assistant"/></service></application>')
+          s=s.replace('</application>','<service android:name=".TimerService" android:process=":halo" android:exported="false" android:foregroundServiceType="specialUse"><property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="light timer"/></service></application>')
           open(p,'w').write(s)
           PY
           rm android/app/src/main/res/mipmap-*/ic_launcher.png
